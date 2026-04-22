@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+.pytest_cache/
+
+# Terraform
+*.tfstate
+*.tfstate.backup
+.terraform/
+*.tfvars
+*.tfvars.json
+
+# Environment variables / Secrets
+.env
+.env.*
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Cloned MCP servers (built locally)
+agents/infra/bigquery-mcp-server/
+
+# Node / JS
+node_modules/
+
+# Helm dependency charts
+infra/helm/charts/
+
+# Terraform plan files and local overrides
+*.tfplan
+provider.tf.bak
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Claude Code internal state
+.claude/scheduled_tasks.lock
+.claude/settings.local.json
+
+# OS files
+.DS_Store
+Thumbs.db

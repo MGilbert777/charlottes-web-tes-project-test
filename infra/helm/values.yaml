@@ -1,0 +1,159 @@
+image:
+  repository: __GAR_REPO_URL__/superset
+  tag: latest
+  pullPolicy: Always
+
+supersetConnection:
+  dbHost: "__DB_IP__"
+  dbPort: "5432"
+  dbUser: "superset"
+  dbName: "superset"
+
+serviceAccount:
+  create: true
+  name: superset
+  annotations:
+    iam.gke.io/gcp-service-account: superset-app-sa@__PROJECT_ID__.iam.gserviceaccount.com
+
+configOverrides:
+  superset_config.py: |
+    import os
+    
+    def get_secret(name):
+        try:
+            with open(f"/secrets/{name}", "r") as f:
+                return f.read().strip()
+        except FileNotFoundError:
+            return None
+
+    db_pass = get_secret("db_pass")
+    redis_pass = get_secret("redis_pass")
+    secret_key = get_secret("secret_key")
+
+    SQLALCHEMY_DATABASE_URI = f"postgresql://{os.environ.get('DB_USER')}:{db_pass}@{os.environ.get('DB_HOST')}/{os.environ.get('DB_NAME')}"
+    
+    # Use __REDIS_IP__ directly instead of env vars to avoid Helm chart
+    # default REDIS_HOST=superset-redis-headless overriding our extraEnv
+    _REDIS_HOST = "__REDIS_IP__"
+    _REDIS_PORT = "6379"
+
+    if redis_pass:
+        _redis_url = f"redis://:{redis_pass}@{_REDIS_HOST}:{_REDIS_PORT}"
+    else:
+        _redis_url = f"redis://{_REDIS_HOST}:{_REDIS_PORT}"
+
+    CELERY_BROKER_URL = f"{_redis_url}/0"
+    CELERY_RESULT_BACKEND = f"{_redis_url}/1"
+
+    from celery.schedules import crontab
+    class CeleryConfig:
+        broker_url = f"{_redis_url}/0"
+        result_backend = f"{_redis_url}/1"
+        imports = ("superset.sql_lab", "superset.tasks.scheduler")
+        beat_schedule = {
+            "reports.scheduler": {
+                "task": "reports.scheduler",
+                "schedule": crontab(minute="*", hour="*"),
+            },
+        }
+
+    CELERY_CONFIG = CeleryConfig
+
+    CACHE_CONFIG = {
+        "CACHE_TYPE": "RedisCache",
+        "CACHE_DEFAULT_TIMEOUT": 300,
+        "CACHE_KEY_PREFIX": "superset_",
+        "CACHE_REDIS_URL": f"{_redis_url}/1",
+    }
+    DATA_CACHE_CONFIG = {**CACHE_CONFIG}
+    FILTER_STATE_CACHE_CONFIG = {**CACHE_CONFIG}
+    EXPLORE_FORM_DATA_CACHE_CONFIG = {**CACHE_CONFIG}
+
+    SECRET_KEY = secret_key or os.environ.get('SUPERSET_SECRET_KEY')
+
+    # MCP server dev auth — allows MCP to run without OAuth
+    MCP_DEV_USERNAME = "admin"
+
+extraEnv:
+  - name: DB_USER
+    value: "superset"
+  - name: DB_NAME
+    value: "superset"
+  - name: DB_HOST
+    value: "__DB_IP__"
+  - name: REDIS_HOST
+    value: "__REDIS_IP__"
+  - name: REDIS_PORT
+    value: "6379"
+  - name: SUPERSET_SECRET_KEY
+    value: "temporary_long_secret_key_for_initialization_purposes"
+
+extraVolumes:
+  - name: secrets-store-inline
+    csi:
+      driver: secrets-store-gke.csi.k8s.io
+      readOnly: true
+      volumeAttributes:
+        secretProviderClass: "superset-secrets"
+
+extraVolumeMounts:
+  - name: secrets-store-inline
+    mountPath: "/secrets"
+    readOnly: true
+
+# Enable init job or post-install hook
+# The official chart usually has an init job enabled by default or via a flag
+# Let's ensure it's enabled if there's a specific flag
+# Typical chart flag:
+# runMigrations: true
+# init:
+#   enabled: true
+
+# Auto-start the MCP server alongside Superset.
+# Runs as a sidecar container in the same pod, sharing the same image and config.
+extraContainers:
+  - name: mcp-server
+    image: __GAR_REPO_URL__/superset:latest
+    imagePullPolicy: Always
+    command: ["superset", "mcp", "run", "--host", "0.0.0.0", "--port", "5008"]
+    ports:
+      - name: mcp
+        containerPort: 5008
+        protocol: TCP
+    env:
+      - name: DB_USER
+        value: "superset"
+      - name: DB_NAME
+        value: "superset"
+      - name: DB_HOST
+        value: "__DB_IP__"
+      - name: SUPERSET_SECRET_KEY
+        value: "temporary_long_secret_key_for_initialization_purposes"
+    volumeMounts:
+      - name: secrets-store-inline
+        mountPath: "/secrets"
+        readOnly: true
+      - name: superset-config
+        mountPath: "/app/pythonpath"
+        readOnly: true
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+
+# Expose MCP port via the Superset service
+extraServicePorts:
+  - name: mcp
+    port: 5008
+    targetPort: mcp
+    protocol: TCP
+
+postgresql:
+  enabled: false
+  host: "__DB_IP__"
+
+redis:
+  enabled: false
+  host: "__REDIS_IP__"

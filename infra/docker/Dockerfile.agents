@@ -1,0 +1,49 @@
+# GenDash Agents — Streamlit app image.
+#
+# Build context is the repository root so we can copy the agents/ tree:
+#   docker build -f infra/docker/Dockerfile.agents -t <image> .
+
+FROM python:3.11-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    UV_SYSTEM_PYTHON=1 \
+    UV_LINK_MODE=copy
+
+# Install uv (fast Python package manager)
+RUN pip install --no-cache-dir uv==0.5.11
+
+WORKDIR /app
+
+# Copy only dependency manifests first for better layer caching
+COPY agents/pyproject.toml agents/uv.lock /app/
+
+# Install Python deps into a .venv inside /app
+RUN uv sync --frozen --no-install-project
+
+# Copy the application source
+COPY agents/ /app/
+
+# Re-sync to install the project itself (editable layout)
+RUN uv sync --frozen
+
+ENV PATH="/app/.venv/bin:${PATH}" \
+    PYTHONPATH=/app \
+    STREAMLIT_SERVER_PORT=8501 \
+    STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
+    STREAMLIT_SERVER_HEADLESS=true \
+    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+
+# Non-root user (GKE best practice)
+RUN useradd --system --create-home --uid 10001 gendash \
+    && chown -R gendash:gendash /app
+USER 10001
+
+EXPOSE 8501
+
+# Streamlit health endpoint: /_stcore/health
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health').status==200 else 1)"
+
+CMD ["streamlit", "run", "src/ui/app.py"]

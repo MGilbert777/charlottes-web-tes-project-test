@@ -1,0 +1,180 @@
+steps:
+  # 1. Replace bucket in provider.tf for fetching outputs
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sed'
+    args: ['-i', 's/__TERRAFORM_STATE_BUCKET__/${_STATE_BUCKET}/g', 'terraform/provider.tf']
+
+  # 2. Init Terraform
+  - name: 'hashicorp/terraform:1.5.0'
+    args: ['init']
+    dir: 'terraform'
+
+  # 3. Get Terraform outputs
+  - name: 'hashicorp/terraform:1.5.0'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        terraform output -raw db_instance_ip > ../db_ip.txt
+        terraform output -raw redis_instance_ip > ../redis_ip.txt
+        terraform output -raw gar_repo_url > ../gar_repo_url.txt
+    dir: 'terraform'
+
+
+
+  # 5. Build Docker Image
+  - name: 'gcr.io/cloud-builders/docker'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        GAR_REPO=$(cat gar_repo_url.txt)
+        docker build -t $$GAR_REPO/superset:latest ./docker
+
+  # 6. Push Docker Image
+  - name: 'gcr.io/cloud-builders/docker'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        GAR_REPO=$(cat gar_repo_url.txt)
+        docker push $$GAR_REPO/superset:latest
+
+  # 7. Prepare values.yaml
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        DB_IP=$(cat db_ip.txt)
+        REDIS_IP=$(cat redis_ip.txt)
+        GAR_REPO=$(cat gar_repo_url.txt)
+        
+        sed -i "s|__GAR_REPO_URL__|$$GAR_REPO|g" helm/values.yaml
+        sed -i "s|__PROJECT_ID__|$PROJECT_ID|g" helm/values.yaml
+        sed -i "s|__DB_IP__|$$DB_IP|g" helm/values.yaml
+        sed -i "s|__REDIS_IP__|$$REDIS_IP|g" helm/values.yaml
+
+  # 8. Deploy with Helm
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        # Install Helm
+        curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        
+        # Get GKE credentials
+        gcloud container clusters get-credentials $_GKE_CLUSTER_NAME --region $_REGION
+        
+        # Create namespace if it doesn't exist
+        kubectl create namespace superset --dry-run=client -o yaml | kubectl apply -f -
+
+        # Read DB IP for workaround
+        DB_IP=$(cat db_ip.txt)
+
+        # Create dummy service for superset-postgresql to point to Cloud SQL
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: superset-postgresql
+          namespace: superset
+        spec:
+          clusterIP: None
+          ports:
+          - port: 5432
+        ---
+        apiVersion: v1
+        kind: Endpoints
+        metadata:
+          name: superset-postgresql
+          namespace: superset
+        subsets:
+        - addresses:
+          - ip: $$DB_IP
+          ports:
+          - port: 5432
+        EOF
+
+        # Read REDIS IP for workaround
+        REDIS_IP=$(cat redis_ip.txt)
+
+        # Create dummy service for superset-redis-headless to point to Memorystore
+        cat <<EOF | kubectl apply -f -
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: superset-redis-headless
+          namespace: superset
+        spec:
+          clusterIP: None
+          ports:
+          - port: 6379
+        ---
+        apiVersion: v1
+        kind: Endpoints
+        metadata:
+          name: superset-redis-headless
+          namespace: superset
+        subsets:
+        - addresses:
+          - ip: $$REDIS_IP
+          ports:
+          - port: 6379
+        EOF
+        
+        # Create SecretProviderClass
+        cat <<EOF | kubectl apply -f -
+        apiVersion: secrets-store.csi.x-k8s.io/v1
+        kind: SecretProviderClass
+        metadata:
+          name: superset-secrets
+          namespace: superset
+        spec:
+          provider: gke
+          parameters:
+            secrets: |
+              - resourceName: "projects/$PROJECT_ID/secrets/SUPERSET_DB_PASSWORD/versions/latest"
+                path: "db_pass"
+              - resourceName: "projects/$PROJECT_ID/secrets/SUPERSET_REDIS_PASSWORD/versions/latest"
+                path: "redis_pass"
+              - resourceName: "projects/$PROJECT_ID/secrets/SUPERSET_SECRET_KEY/versions/latest"
+                path: "secret_key"
+        EOF
+        
+        # Setup Workload Identity for 'superset' service account
+        gcloud iam service-accounts add-iam-policy-binding superset-app-sa@$PROJECT_ID.iam.gserviceaccount.com \
+            --member="serviceAccount:$PROJECT_ID.svc.id.goog[superset/superset]" \
+            --role="roles/iam.workloadIdentityUser" \
+            --project="$PROJECT_ID"
+            
+        # Delete existing service account if any to let Helm recreate it with proper ownership
+        kubectl delete serviceaccount superset -n superset || true
+
+        # Add Helm repo
+        helm repo add apache https://apache.github.io/superset
+        helm repo update
+        
+        # Clean up failed installation if any
+        helm uninstall superset --namespace superset || true
+        
+        # Deploy
+        helm upgrade --install superset apache/superset -f helm/values.yaml --namespace superset --create-namespace
+
+        # Wait for Superset pod to be ready
+        echo "Waiting for Superset pod to be ready..."
+        kubectl wait --for=condition=ready pod -l app=superset -n superset --timeout=600s
+
+        # Add BigQuery database to Superset
+        echo "Adding BigQuery database to Superset..."
+        SUPERSET_POD=$(kubectl get pods -l app=superset -n superset -o jsonpath='{.items[0].metadata.name}')
+        kubectl exec $$SUPERSET_POD -n superset -- superset set-database-uri -d "BigQuery" -u "bigquery://$PROJECT_ID"
+
+substitutions:
+  _REGION: 'us-central1'
+  _STATE_BUCKET: 'my-terraform-state-bucket'
+  _GKE_CLUSTER_NAME: 'superset-cluster'
+
+options:
+  logging: CLOUD_LOGGING_ONLY

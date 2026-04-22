@@ -1,0 +1,20 @@
+# Only gendash pods can reach the toolbox service.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: toolbox-allow-gendash
+  namespace: gendash
+spec:
+  podSelector:
+    matchLabels:
+      app: toolbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: gendash
+      ports:
+        - protocol: TCP
+          port: 5000

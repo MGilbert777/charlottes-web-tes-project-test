@@ -1,0 +1,29 @@
+[project]
+name = "agents"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "altair>=6.0.0",
+    "db-dtypes>=1.4.4",
+    "google-cloud-bigquery>=3.41.0",
+    "google-genai>=1.70.0",
+    "mcp>=1.27.0",
+    "pandas>=3.0.2",
+    "plotly>=6.6.0",
+    "pydantic-ai>=1.78.0",
+    "pyopenssl>=26.0.0",
+    "sqlglot>=25.0.0",
+    "streamlit>=1.56.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "pytest-asyncio>=0.23.0",
+    "vulture>=2.13.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_default_test_loop_scope = "module"

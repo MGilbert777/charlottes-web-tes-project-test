@@ -1,0 +1,70 @@
+{
+  "users": {
+    "description": "Contains information about registered users.",
+    "columns": {
+      "id": "Primary key for the user.",
+      "first_name": "User's first name.",
+      "last_name": "User's last name.",
+      "email": "User's email address.",
+      "age": "User's age.",
+      "gender": "User's gender (M or F).",
+      "state": "US State of the user.",
+      "country": "Country of the user.",
+      "city": "City of the user.",
+      "created_at": "Timestamp when the user account was created."
+    },
+    "joins": {
+      "orders": "Join on users.id = orders.user_id",
+      "order_items": "Join on users.id = order_items.user_id"
+    }
+  },
+  "products": {
+    "description": "Contains information about products sold.",
+    "columns": {
+      "id": "Primary key for the product.",
+      "cost": "Cost to acquire the product.",
+      "category": "Product category (e.g., Jeans, Sweaters).",
+      "name": "Product name.",
+      "brand": "Brand name.",
+      "retail_price": "Selling price of the product.",
+      "department": "Department (Men or Women)."
+    },
+    "joins": {
+      "order_items": "Join on products.id = order_items.product_id"
+    }
+  },
+  "blended_channel_analytics": {
+    "description": "Pre-computed blended analytics table combining order revenue and web events using FULL OUTER JOIN ON FALSE. Each row represents one traffic source in one month. Contains Period-over-Period (PoP) growth rates and Contribution-to-Change (CtC) percentages. Built from order_items, events, and users tables.",
+    "columns": {
+      "activity_month": "Month of activity (DATE, first of month). Use for time-series analysis.",
+      "traffic_source": "User acquisition channel: Search, Organic, Facebook, Email, Display, or Unknown.",
+      "total_revenue": "Sum of sale_price for the traffic source in that month (NULL for Unknown since events have no revenue).",
+      "total_events": "Count of web events for the traffic source in that month.",
+      "revenue_per_event": "Revenue efficiency: total_revenue / total_events. Higher = better yield.",
+      "revenue_pop_pct": "Period-over-Period: MoM % change in revenue for this traffic source. E.g., 0.05 = 5% growth.",
+      "event_pop_pct": "Period-over-Period: MoM % change in event count for this traffic source.",
+      "revenue_ctc_pct": "Contribution-to-Change: This source's share of the total MoM revenue change. All sources' CtC sums to ~1.0."
+    },
+    "joins": {}
+  },
+  "order_items": {
+    "description": "Contains line items for orders. This is the main fact table for sales.",
+    "columns": {
+      "id": "Primary key for the order item.",
+      "order_id": "ID of the order.",
+      "user_id": "ID of the user who placed the order.",
+      "product_id": "ID of the product ordered.",
+      "status": "Status of the item (Complete, Return, Cancelled, Shipped, Processing).",
+      "created_at": "Timestamp when the item was ordered.",
+      "shipped_at": "Timestamp when the item was shipped.",
+      "delivered_at": "Timestamp when the item was delivered.",
+      "returned_at": "Timestamp when the item was returned.",
+      "sale_price": "The price the item was actually sold for."
+    },
+    "joins": {
+      "users": "Join on order_items.user_id = users.id",
+      "products": "Join on order_items.product_id = products.id",
+      "orders": "Join on order_items.order_id = orders.id"
+    }
+  }
+}

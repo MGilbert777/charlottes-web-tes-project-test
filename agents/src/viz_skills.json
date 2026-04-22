@@ -1,0 +1,60 @@
+{
+  "themes": {
+    "premium": {
+      "colors": {
+        "primary": "#636EFA",
+        "secondary": "#EF553B",
+        "success": "#00CC96",
+        "warning": "#FFA15A",
+        "info": "#AB63FA"
+      },
+      "layout": {
+        "font": {"family": "Inter, sans-serif"},
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "margin": {"l": 50, "r": 50, "t": 80, "b": 50}
+      }
+    }
+  },
+  "skills": {
+    "bar_chart": {
+      "description": "Generate a premium bar chart for comparing categories.",
+      "library": "plotly",
+      "example_spec": {
+        "data": [{
+          "type": "bar",
+          "x": ["Category A", "Category B"],
+          "y": [10, 20],
+          "marker": {"color": "#636EFA", "opacity": 0.8},
+          "hovertemplate": "<b>%{x}</b><br>Value: %{y}<extra></extra>"
+        }],
+        "layout": {
+          "title": {"text": "Premium Bar Chart", "font": {"size": 20, "color": "#2C3E50"}},
+          "paper_bgcolor": "rgba(0,0,0,0)",
+          "plot_bgcolor": "rgba(0,0,0,0)",
+          "xaxis": {"showgrid": false, "zeroline": false},
+          "yaxis": {"showgrid": true, "gridcolor": "#E2E8F0"}
+        }
+      }
+    },
+    "line_chart": {
+      "description": "Generate a premium line chart for time series data.",
+      "library": "altair",
+      "example_spec": {
+        "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+        "description": "A premium line chart.",
+        "width": "container",
+        "height": 400,
+        "mark": {"type": "line", "point": true, "color": "#10B981"},
+        "encoding": {
+          "x": {"field": "date", "type": "temporal", "title": "Date"},
+          "y": {"field": "value", "type": "quantitative", "title": "Value"}
+        },
+        "config": {
+          "background": "transparent",
+          "view": {"stroke": "transparent"}
+        }
+      }
+    }
+  }
+}

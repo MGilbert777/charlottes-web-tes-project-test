@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gendash
+  namespace: gendash
+  labels:
+    app: gendash
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gendash
+  template:
+    metadata:
+      labels:
+        app: gendash
+    spec:
+      serviceAccountName: gendash
+      containers:
+        - name: gendash
+          image: __GAR_REPO_URL__/gendash:__IMAGE_TAG__
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8501
+          env:
+            - name: PROJECT_ID
+              value: "__PROJECT_ID__"
+            - name: DATASET_NAME
+              value: "gendash_dataset"
+            - name: TOOLBOX_URL
+              value: "http://toolbox.gendash.svc.cluster.local:5000/mcp"
+            - name: SUPERSET_MCP_URL
+              value: "http://superset-mcp.superset.svc.cluster.local:5008/mcp"
+            - name: SUPERSET_REST_URL
+              value: "http://superset.superset.svc.cluster.local:8088"
+            - name: MODEL_NAME
+              value: "gemini-2.5-flash"
+            - name: MODEL_PROVIDER
+              value: "google-vertex"
+            - name: GOOGLE_CLOUD_PROJECT
+              value: "__PROJECT_ID__"
+            - name: GOOGLE_CLOUD_LOCATION
+              value: "__REGION__"
+          envFrom:
+            - secretRef:
+                name: gendash-superset-creds
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+          readinessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /_stcore/health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,186 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: superset-mcp-override
+  namespace: superset
+data:
+  superset_config.py: |
+    # Import the helm-managed config, then add MCP-only settings.
+    import importlib.util, sys
+    spec = importlib.util.spec_from_file_location(
+        "_base_superset_config", "/app/pythonpath/superset_config.py"
+    )
+    _base = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(_base)
+    globals().update({k: v for k, v in _base.__dict__.items() if not k.startswith("_")})
+
+    # Single-user dev auth for the MCP service — tools run as this user.
+    MCP_DEV_USERNAME = "admin"
+  run_mcp.py: |
+    """Run Superset MCP HTTP server with a per-request Flask app context.
+
+    Superset's built-in ``superset mcp run`` skips pushing a Flask app context
+    in HTTP mode, so anything touching the ORM (including request validation)
+    crashes with 'No application found'. We wrap FastMCP's ASGI app with a
+    middleware that pushes the context on every request.
+    """
+    import uvicorn
+    from superset.app import create_app
+
+    flask_app = create_app()
+    flask_app.app_context().push()  # main thread / init path
+
+    # Patch UserInfo.roles to coerce SQLAlchemy Role objects → str (upstream bug).
+    # serialize_chart_object resolves UserInfo from module globals at call-time,
+    # so replacing the class here takes effect for all subsequent tool calls.
+    import superset.mcp_service.chart.schemas as _chart_schemas
+    from superset.mcp_service.chart.schemas import UserInfo as _UserInfo
+    from pydantic import field_validator
+    from typing import Any, List
+
+    class _PatchedUserInfo(_UserInfo):
+        @field_validator("roles", mode="before")
+        @classmethod
+        def _coerce_roles(cls, v: Any) -> List[str]:
+            return [r.name if hasattr(r, "name") else str(r) for r in (v or [])]
+
+    _chart_schemas.UserInfo = _PatchedUserInfo
+
+    from superset.mcp_service.caching import create_response_caching_middleware
+    from superset.mcp_service.server import (
+        _create_auth_provider,
+        create_event_store,
+        create_response_size_guard_middleware,
+        GlobalErrorHandlerMiddleware,
+        LoggingMiddleware,
+        init_fastmcp_server,
+    )
+
+    auth_provider = _create_auth_provider(flask_app)
+
+    middleware_list = []
+    caching_middleware = create_response_caching_middleware()
+    if caching_middleware:
+        middleware_list.append(caching_middleware)
+    if size_guard_middleware := create_response_size_guard_middleware():
+        middleware_list.append(size_guard_middleware)
+    middleware_list.append(LoggingMiddleware())
+    middleware_list.append(GlobalErrorHandlerMiddleware())
+
+    mcp_instance = init_fastmcp_server(
+        auth=auth_provider,
+        middleware=middleware_list or None,
+    )
+
+    event_store = create_event_store(None)
+    http_app = mcp_instance.http_app(
+        transport="streamable-http",
+        event_store=event_store,
+        stateless_http=True,
+    )
+
+    class FlaskContextMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] not in ("http", "websocket"):
+                await self.app(scope, receive, send)
+                return
+            with flask_app.app_context():
+                await self.app(scope, receive, send)
+
+    uvicorn.run(FlaskContextMiddleware(http_app), host="0.0.0.0", port=5008)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: superset-mcp
+  namespace: superset
+  labels:
+    app: superset-mcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: superset-mcp
+  template:
+    metadata:
+      labels:
+        app: superset-mcp
+        release: superset
+    spec:
+      serviceAccountName: superset
+      initContainers:
+        - name: wait-for-postgres
+          image: apache/superset:dockerize
+          command: ["/bin/sh", "-c", "dockerize -wait tcp://$DB_HOST:$DB_PORT -timeout 120s"]
+          envFrom:
+            - secretRef:
+                name: superset-env
+      containers:
+        - name: superset-mcp
+          image: us-central1-docker.pkg.dev/charlottes-web-tes-project/superset-repo/superset:latest
+          imagePullPolicy: Always
+          command:
+            - /bin/sh
+            - -c
+            - |
+              . /app/pythonpath/superset_bootstrap.sh
+              # Superset's `mcp run` HTTP path does not push a Flask app context,
+              # so tool requests crash on `db.session`. Push it explicitly here.
+              exec python /app/mcp_override/run_mcp.py
+          envFrom:
+            - secretRef:
+                name: superset-env
+          env:
+            - name: SUPERSET_CONFIG_PATH
+              value: /app/mcp_override/superset_config.py
+          ports:
+            - name: mcp
+              containerPort: 5008
+          volumeMounts:
+            - mountPath: /app/pythonpath
+              name: superset-config
+              readOnly: true
+            - mountPath: /secrets
+              name: secrets-store-inline
+              readOnly: true
+            - mountPath: /app/mcp_override
+              name: mcp-override
+              readOnly: true
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "1Gi"
+            limits:
+              ephemeral-storage: "1Gi"
+      volumes:
+        - name: superset-config
+          secret:
+            secretName: superset-config
+        - name: secrets-store-inline
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: superset-secrets
+        - name: mcp-override
+          configMap:
+            name: superset-mcp-override
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: superset-mcp
+  namespace: superset
+  labels:
+    app: superset-mcp
+spec:
+  type: ClusterIP
+  selector:
+    app: superset-mcp
+  ports:
+    - name: mcp
+      port: 5008
+      targetPort: mcp

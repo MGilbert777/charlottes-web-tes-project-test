@@ -1,0 +1,23 @@
+steps:
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sed'
+    args: ['-i', 's/__TERRAFORM_STATE_BUCKET__/${_STATE_BUCKET}/g', 'terraform/provider.tf']
+
+  - name: 'hashicorp/terraform:1.5.0'
+    args: ['init']
+    dir: 'terraform'
+
+  - name: 'hashicorp/terraform:1.5.0'
+    args: ['plan', '-var=project_id=$PROJECT_ID', '-var=region=$_REGION', '-lock=false']
+    dir: 'terraform'
+
+  - name: 'hashicorp/terraform:1.5.0'
+    args: ['apply', '-auto-approve', '-var=project_id=$PROJECT_ID', '-var=region=$_REGION', '-lock=false']
+    dir: 'terraform'
+
+substitutions:
+  _REGION: 'us-central1'
+  _STATE_BUCKET: 'my-terraform-state-bucket' # User should override this
+
+options:
+  logging: CLOUD_LOGGING_ONLY

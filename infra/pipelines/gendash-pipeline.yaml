@@ -1,0 +1,108 @@
+# Cloud Build pipeline — builds the GenDash image, pushes to GAR, renders
+# and applies the k8s manifests to the existing superset-cluster.
+#
+# Users reach the UI via:
+#   kubectl port-forward -n gendash svc/gendash 8501:80
+#
+# Example:
+#   gcloud builds submit \
+#     --config infra/pipelines/gendash-pipeline.yaml \
+#     --substitutions=_REGION=us-central1,_STATE_BUCKET=charlottes-web-tes-project-superset-tfstate,_GKE_CLUSTER_NAME=superset-cluster \
+#     .
+
+steps:
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sed'
+    args: ['-i', 's/__TERRAFORM_STATE_BUCKET__/${_STATE_BUCKET}/g', 'infra/terraform/provider.tf']
+
+  - name: 'hashicorp/terraform:1.5.0'
+    args: ['init']
+    dir: 'infra/terraform'
+
+  - name: 'hashicorp/terraform:1.5.0'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        terraform output -raw gar_repo_url > /workspace/gar_repo_url.txt
+    dir: 'infra/terraform'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        GAR_REPO=$(cat /workspace/gar_repo_url.txt)
+        docker build \
+          -f infra/docker/Dockerfile.agents \
+          -t $$GAR_REPO/gendash:$BUILD_ID \
+          -t $$GAR_REPO/gendash:latest \
+          .
+
+  - name: 'gcr.io/cloud-builders/docker'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        GAR_REPO=$(cat /workspace/gar_repo_url.txt)
+        docker push $$GAR_REPO/gendash:$BUILD_ID
+        docker push $$GAR_REPO/gendash:latest
+
+  # Render placeholders in the k8s manifests.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        GAR_REPO=$(cat /workspace/gar_repo_url.txt)
+        cp -r infra/k8s/gendash /workspace/rendered
+        find /workspace/rendered -type f -name '*.yaml' -exec sed -i \
+          -e "s|__PROJECT_ID__|$PROJECT_ID|g" \
+          -e "s|__REGION__|${_REGION}|g" \
+          -e "s|__GAR_REPO_URL__|$$GAR_REPO|g" \
+          -e "s|__IMAGE_TAG__|$BUILD_ID|g" \
+          {} +
+
+  # Apply to the cluster.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        gcloud container clusters get-credentials ${_GKE_CLUSTER_NAME} --region ${_REGION}
+
+        kubectl apply -f /workspace/rendered/namespace.yaml
+
+        # Sync superset creds from Secret Manager into a k8s Secret.
+        SUPERSET_USERNAME=$(gcloud secrets versions access latest --secret=GENDASH_SUPERSET_USERNAME)
+        SUPERSET_PASSWORD=$(gcloud secrets versions access latest --secret=GENDASH_SUPERSET_PASSWORD)
+        kubectl -n gendash create secret generic gendash-superset-creds \
+          --from-literal=SUPERSET_USERNAME="$$SUPERSET_USERNAME" \
+          --from-literal=SUPERSET_PASSWORD="$$SUPERSET_PASSWORD" \
+          --dry-run=client -o yaml | kubectl apply -f -
+
+        kubectl apply -f /workspace/rendered/
+
+        kubectl -n gendash rollout restart deployment/gendash || true
+        kubectl -n gendash rollout status deployment/toolbox --timeout=5m
+        kubectl -n gendash rollout status deployment/gendash --timeout=5m
+
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'sh'
+    args:
+      - '-c'
+      - |
+        echo "=========================================="
+        echo "  GenDash deployed to ns 'gendash'."
+        echo "  Access:"
+        echo "    kubectl port-forward -n gendash svc/gendash 8501:80"
+        echo "  Then open http://localhost:8501"
+        echo "=========================================="
+
+substitutions:
+  _REGION: 'us-central1'
+  _STATE_BUCKET: 'charlottes-web-tes-project-superset-tfstate'
+  _GKE_CLUSTER_NAME: 'superset-cluster'
+
+options:
+  logging: CLOUD_LOGGING_ONLY

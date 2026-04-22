@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: toolbox-config
+  namespace: gendash
+data:
+  tools.yaml: |
+    sources:
+      bigquery:
+        kind: bigquery
+        project: __PROJECT_ID__
+
+    tools:
+      execute_sql:
+        kind: bigquery-execute-sql
+        source: bigquery
+        description: Execute a read-only BigQuery SQL query and return rows.
+
+    toolsets:
+      gendash:
+        - execute_sql
